@@ -152,7 +152,8 @@ def grype_scan(target: str, output_format: str = "json", fail_on: str = "", extr
             target = validate_directory(target)
         except ValueError:
             return f"Error: Invalid target (not a valid directory or image reference): {target!r}"
-    cmd = ["grype", "--", target, "--output", output_format, "--exclude", "/node_modules/", "--exclude", "/dist/", "--exclude", "/build/", "--exclude", "/.git/", "--exclude", "/.venv/", "--exclude", "/venv/"]
+    # NOTE: grype requires exclusion patterns starting with './', '*/' or '**/'.
+    cmd = ["grype", "--output", output_format, "--exclude", "**/node_modules/", "--exclude", "**/dist/", "--exclude", "**/build/", "--exclude", "**/.git/", "--exclude", "**/.venv/", "--exclude", "**/venv/", "--", target]
     if fail_on:
         cmd += ["--fail-on", fail_on]
     for arg in (extra_args or []):

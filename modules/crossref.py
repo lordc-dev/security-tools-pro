@@ -17,11 +17,13 @@ def _parse_ghsa_advisory(cve, adv):
     cve.ghsa_packages = []
     for pv in adv.get("vulnerabilities", []):
         pkg = pv.get("package", {})
+        if not isinstance(pkg, dict):
+            pkg = {}
         cve.ghsa_packages.append({
             "ecosystem": pkg.get("ecosystem", ""),
             "name": pkg.get("name", ""),
             "vulnerable_range": pv.get("vulnerable_range", ""),
-            "first_patched_version": pv.get("first_patched_version", {}).get("identifier", "") if pv.get("first_patched_version") else "",
+            "first_patched_version": pv["first_patched_version"].get("identifier", "") if isinstance(pv.get("first_patched_version"), dict) else (pv.get("first_patched_version") or ""),
         })
     cve.ghsa_patches = []
     for ref in adv.get("references", []):

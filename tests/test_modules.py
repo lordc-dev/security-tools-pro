@@ -755,11 +755,12 @@ class TestExploit:
     @patch.object(exploit, "_is_available", return_value=True)
     @patch.object(exploit, "_run")
     def test_searchsploit_with_results(self, mock_run, _):
-        data = {"RESULTS_EXPLOIT": [{"Title": "RCE", "Type": "remote", "Platform": "linux", "Code": "123"}]}
+        data = {"RESULTS_EXPLOIT": [{"Title": "RCE", "Type": "remote", "Platform": "linux", "EDB-ID": "123", "Codes": "CVE-2021-44228"}]}
         mock_run.return_value = _sub_result(stdout=json.dumps(data))
         out = exploit.searchsploit("rce")
         assert "RCE" in out
         assert "EDB-123" in out
+        assert "CVE-2021-44228" in out
 
     @patch.object(exploit, "_is_available", return_value=True)
     @patch.object(exploit, "_run")
@@ -1741,14 +1742,34 @@ class TestCveEnrichFetch:
         assert cve.ghsa_get("CVE-X") == []
 
     @patch.object(cve, "_fetch")
-    def test_ghsa_search_paginates(self, mock_fetch):
+    def test_ghsa_search_stops_at_limit(self, mock_fetch):
         mock_fetch.side_effect = [
             [{"ghsa_id": f"G{i}"} for i in range(100)],
             [{"ghsa_id": "G100"}],
         ]
-        results = cve.ghsa_search("foo", limit=100)
+        results = cve.ghsa_search("", limit=100)
         assert len(results) == 100
+        assert mock_fetch.call_count == 1  # limit reached on the first full page
+
+    @patch.object(cve, "_fetch")
+    def test_ghsa_search_short_page_ends_loop(self, mock_fetch):
+        mock_fetch.return_value = [{"ghsa_id": f"G{i}"} for i in range(30)]
+        results = cve.ghsa_search("", limit=100)
+        assert len(results) == 30
         assert mock_fetch.call_count == 1
+
+    @patch.object(cve, "_fetch")
+    def test_ghsa_search_keyword_filters_client_side(self, mock_fetch):
+        # GitHub's /advisories endpoint ignores free-text keywords, so the
+        # module filters client-side on summary+description.
+        mock_fetch.return_value = [
+            {"summary": "log4j RCE", "description": ""},
+            {"summary": "unrelated advisory", "description": ""},
+        ]
+        results = cve.ghsa_search("log4j")
+        assert len(results) == 1
+        assert results[0]["summary"] == "log4j RCE"
+        assert mock_fetch.call_count == 1  # no pointless pagination on keyword search
 
     @patch.object(cve, "_fetch", return_value=[])
     def test_ghsa_search_first_page_empty(self, _):

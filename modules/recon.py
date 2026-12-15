@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import socket
@@ -63,7 +64,8 @@ def nmap_scan(target: str, ports: str = "", scan_type: str = "service", extra_ar
 
 def nmap_vuln_scan(target: str, ports: str = "") -> str:
     """Run nmap vulnerability scan using NSE vuln scripts."""
-    cmd = ["nmap", "--script", "vuln", "-T5", "--max-rtt-timeout", "100ms", "--max-retries", "2"]
+    # -Pn: many hosts drop ICMP ping probes and would be skipped as "down" otherwise.
+    cmd = ["nmap", "-Pn", "--script", "vuln", "-T5", "--max-rtt-timeout", "100ms", "--max-retries", "2"]
     if ports:
         cmd += ["-p", ports]
     else:
@@ -76,9 +78,27 @@ def nmap_vuln_scan(target: str, ports: str = "") -> str:
     return result["stdout"] or result["stderr"]
 
 
+_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-zA-Z0-9_]([a-zA-Z0-9_-]*[a-zA-Z0-9_])?\.)*[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$")
+
+def _validated_host(value: str) -> str:
+    """Reject values that could inject dig options (must look like a domain or IP)."""
+    v = value.strip().rstrip(".")
+    if not _DOMAIN_RE.match(v):
+        raise ValueError(f"Invalid domain/IP: {value!r}")
+    return v
+
+
 def dns_lookup(domain: str, record_type: str = "A") -> str:
     """DNS lookup using dig. record_type: A, AAAA, MX, NS, TXT, CNAME, SOA, ANY."""
-    cmd = ["dig", "+short", domain, record_type, "--"]
+    record_type = record_type.upper()
+    if record_type not in {"A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA", "ANY"}:
+        return f"Error: unsupported record type {record_type!r}"
+    try:
+        domain = _validated_host(domain)
+    except ValueError as e:
+        return f"Error: {e}"
+    # NOTE: macOS dig (9.10) rejects the `--` end-of-options separator — validate input instead.
+    cmd = ["dig", "+short", domain, record_type]
     result = _run(cmd, timeout=10)
     if result.get("error"):
         return f"Error: {result['error']}"
@@ -89,7 +109,12 @@ def dns_lookup(domain: str, record_type: str = "A") -> str:
 
 def dns_reverse(ip: str) -> str:
     """Reverse DNS lookup for an IP address."""
-    cmd = ["dig", "+short", "-x", ip, "--"]
+    try:
+        ipaddress.ip_address(ip.strip())
+    except ValueError as e:
+        return f"Error: invalid IP: {e}"
+    # NOTE: macOS dig (9.10) rejects the `--` end-of-options separator — validate input instead.
+    cmd = ["dig", "+short", "-x", ip.strip()]
     result = _run(cmd, timeout=10)
     if result.get("error"):
         return f"Error: {result['error']}"

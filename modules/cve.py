@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import time
 import urllib.request
@@ -106,14 +107,35 @@ def get_trending(min_epss: float = 0.3, limit: int = 30) -> list[dict] | None:
     """Trending CVEs by EPSS score. Returns list of {cve, epss, percentile} or None on fetch failure."""
     if limit <= 0 or limit > 100:
         limit = 30
-    data = _fetch(
-        f"{EPSS_API}?order=epss&limit={limit}",
-        ttl=1800.0, cache_key="epss:trending", bucket="epss",
-    )
-    if data is None:
+    # NOTE: the EPSS API ignores `order`/`epss-greater-than` (returns entries
+    # sorted by CVE id regardless), so "trending" is computed here. Pool:
+    # recent NVD CVEs (fresh) + recent KEV entries (actively exploited —
+    # these are the ones with real EPSS scores). The `cve=` EPSS param IS honored.
+    kev_entries = kev_recent(days=30)
+    ids: list[str] = [k.get("cveID", "") for k in kev_entries]
+    ids = [i for i in ids if i]
+    recent = nvd_recent(days=14, limit=200)
+    ids += [c.id for c in recent]
+    # de-dup, keep order (KEV first)
+    ids = list(dict.fromkeys(ids))
+    if not ids:
         return None
-    entries = data.get("data", [])
-    return [e for e in entries if float(e.get("epss", 0)) >= min_epss]
+    epss_results = epss_score(ids)
+    kev_results = kev_check(ids)
+    kev_set = {k.get("cveID", "") for k in kev_entries}
+    entries = []
+    for cid in ids:
+        e = epss_results.get(cid) or {}
+        score = float(e.get("epss", 0))
+        if score >= min_epss:
+            entries.append({
+                "cve": cid,
+                "epss": score,
+                "percentile": float(e.get("percentile", 0)),
+                "in_kev": cid in kev_set or bool(kev_results.get(cid, False)),
+            })
+    entries.sort(key=lambda x: x["epss"], reverse=True)
+    return entries[:limit]
 
 
 def _parse_cvss(metrics: dict) -> tuple[float | None, Severity, str]:
@@ -222,8 +244,8 @@ def epss_score(cve_ids: list[str]) -> dict[str, dict]:
             results[cve_id] = cached
         else:
             to_fetch.append(cve_id)
-    for i in range(0, len(to_fetch), 200):
-        batch = to_fetch[i:i+200]
+    for i in range(0, len(to_fetch), 30):
+        batch = to_fetch[i:i+30]
         csv_ids = ",".join(batch)
         cache_key = f"epss:batch:{urllib.parse.quote(csv_ids)[:80]}"
         data = _fetch(f"{EPSS_API}?cve={csv_ids}", ttl=21600.0, cache_key=cache_key, bucket="epss")
@@ -269,20 +291,35 @@ def kev_recent(days: int = 30) -> list[dict]:
     return results
 
 
-def ghsa_get(cve_id: str) -> list[dict]:
-    data = _fetch(f"{GHSA_API}?cve_id={cve_id}", ttl=3600.0, cache_key=f"ghsa:{cve_id}", bucket="ghsa")
+_GHSA_ID_RE = re.compile(r"^GHSA(-|\s)?[0-9a-z]{4}(-|\s)?[0-9a-z]{4}(-|\s)?[0-9a-z]{4}$", re.IGNORECASE)
+
+def ghsa_get(advisory_id: str) -> list[dict]:
+    """Fetch one advisory. GHSA IDs use the direct path; CVE IDs use the cve_id query param."""
+    advisory_id = advisory_id.strip().upper()
+    if _GHSA_ID_RE.match(advisory_id):
+        ghsa_id = advisory_id.replace(" ", "-")
+        data = _fetch(f"{GHSA_API}/{ghsa_id}", ttl=3600.0, cache_key=f"ghsa:id:{ghsa_id}", bucket="ghsa")
+        return [data] if isinstance(data, dict) and data.get("ghsa_id") else []
+    data = _fetch(f"{GHSA_API}?cve_id={advisory_id}", ttl=3600.0, cache_key=f"ghsa:{advisory_id}", bucket="ghsa")
     if isinstance(data, list):
         return data
     return []
 
 
 def ghsa_search(query: str, ecosystem: str | None = None, severity: str | None = None, limit: int = 50) -> list[dict]:
+    """Search the GitHub Advisory Database.
+
+    NOTE: the GitHub /advisories endpoint silently IGNORES free-text keywords.
+    We fetch with the supported params (ecosystem/severity) and filter
+    client-side by keyword so results are actually relevant to the query.
+    """
     if limit <= 0 or limit > 100:
         limit = 50
+    keyword = query.strip().lower()
     all_results = []
     page = 1
     while True:
-        params = [f"keyword={urllib.parse.quote(query)}"]
+        params = []
         if ecosystem:
             params.append(f"ecosystem={ecosystem}")
         if severity:
@@ -293,8 +330,12 @@ def ghsa_search(query: str, ecosystem: str | None = None, severity: str | None =
         data = _fetch(url, ttl=3600.0, cache_key=f"ghsa_search_page:{url}", bucket="ghsa")
         if not isinstance(data, list) or len(data) == 0:
             break
+        if keyword:
+            data = [r for r in data if keyword in (r.get("summary", "") + " " + r.get("description", "")).lower()]
+            if page == 1 and len(data) == 0:
+                break  # keyword filtering a "recent advisories" page — no point paginating
         all_results.extend(data)
-        if len(data) < 100:
+        if len(data) < 100 or keyword:
             break
         if len(all_results) >= limit:
             break
@@ -311,13 +352,13 @@ def osv_query(package: str, version: str, ecosystem: str) -> list[dict]:
 
 
 def osv_get(id: str) -> dict | None:
-    data = _fetch(f"{OSV_API}/v1/{id}", ttl=3600.0, cache_key=f"osv:{id}", bucket="osv")
+    data = _fetch(f"{OSV_API}/vulns/{id}", ttl=3600.0, cache_key=f"osv:{id}", bucket="osv")
     return data
 
 
 def osv_batch(queries: list[dict]) -> list[dict]:
     body = {"queries": queries}
-    data = _fetch_post(f"{OSV_API}/v1/querybatch", body, ttl=3600.0, bucket="osv")
+    data = _fetch_post(f"{OSV_API}/querybatch", body, ttl=3600.0, bucket="osv")
     if data and "results" in data:
         return data["results"]
     return []

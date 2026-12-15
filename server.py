@@ -139,10 +139,13 @@ def _format_ghsa_result(result: dict) -> str:
         out += f"\n**Affected Packages ({len(vulnerabilities)}):**\n"
         for pv in vulnerabilities:
             pkg = pv.get('package', {})
+            if not isinstance(pkg, dict):
+                pkg = {}
             out += f"- {pkg.get('ecosystem', '?')}/{pkg.get('name', '?')} {pv.get('vulnerable_range', '?')}"
             fpv = pv.get('first_patched_version')
             if fpv:
-                out += f" → patched in {fpv.get('identifier', '?')}"
+                # GitHub sometimes returns first_patched_version as a plain string (legacy format)
+                out += f" → patched in {fpv.get('identifier', '?') if isinstance(fpv, dict) else fpv}"
             out += "\n"
     references = result.get('references', [])
     if references:
@@ -186,10 +189,10 @@ def _format_ghsa_search_item(r: dict) -> str:
 
 @mcp.tool()
 def cve_ghsa_search(query: str, ecosystem: str | None = None, severity: str | None = None, limit: int = 50) -> str:
-    """Search GitHub Advisory Database for security advisories. Filter by ecosystem (npm, pip, maven, etc.), severity, or CVE/GHSA ID."""
+    """Search GitHub Advisory Database. Free-text `query` is filtered client-side (GitHub's API ignores keywords); use cve_ghsa_get with a GHSA/CVE ID for exact lookups, or cve_nvd_search for full-text CVE search."""
     results = ghsa_search(query, ecosystem=ecosystem, severity=severity, limit=limit)
     if not results:
-        return f"No advisories found for '{query}'."
+        return f"No advisories found for '{query}'. NOTE: GitHub Advisory API does not support free-text search — filter by ecosystem/severity instead, or use cve_nvd_search."
     out = f"Advisories for '{query}' ({len(results)}):\n\n"
     for r in results:
         out += _format_ghsa_search_item(r)
