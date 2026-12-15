@@ -267,6 +267,7 @@ Default weights defined in `core/models.py:DEFAULT_RISK_WEIGHTS`.
 
 - Run only on localhost or trusted networks
 - Input validation on all tool parameters (`core/validation.py`)
+- **Filesystem roots sandbox** (MCP Roots Protocol) — scan directories validated against client-declared roots UNION `MCP_ALLOWED_ROOTS`, fail-closed with neither; symlink-resolved checks; glob deny-list; `list_allowed_directories` reports the effective set (identical semantics to Filesystem Pro — see `docs/ROOTS-CONTRACT.md`)
 - Rate limiting per API endpoint (`core/cache.py`)
 - Sanitized error messages — no internal paths or secrets leak
 - Cache database with `0600` permissions
