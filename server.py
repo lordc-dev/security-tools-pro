@@ -8,11 +8,46 @@ from pydantic import Field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import ListToolsRequest, RootsListChangedNotification
+
+from core.roots import roots_manager
 
 SEP = "\n---\n"
 
 mcp = FastMCP("security-tools-pro")
+
+# ── MCP Roots Protocol (unified with Filesystem Pro — see docs/ROOTS-CONTRACT.md) ──
+# Refresh client-declared roots on the first tools/list (clients probe right
+# after initialize — filesystem-pro asks 100ms after connect, this is the
+# FastMCP-native equivalent) and on roots/list_changed notifications.
+_original_list_tools_handler = mcp._mcp_server.request_handlers[ListToolsRequest]
+
+
+async def _list_tools_with_roots_refresh(req):  # noqa: ANN201 - low-level handler
+    try:
+        request_context = mcp._mcp_server.request_context
+        session = request_context.session if request_context else None
+    except LookupError:
+        session = None
+    if session is not None:
+        await roots_manager.refresh_from_client(session)
+    return await _original_list_tools_handler(req)
+
+
+mcp._mcp_server.request_handlers[ListToolsRequest] = _list_tools_with_roots_refresh
+
+
+async def _on_roots_changed(_notification) -> None:  # noqa: ANN201 - low-level handler
+    session = roots_manager.stored_session
+    if session is not None:
+        await roots_manager.refresh_from_client(session)
+    else:
+        # FAIL-CLOSED: the client signalled a change we cannot fetch.
+        roots_manager.clear_roots()
+
+
+mcp._mcp_server.notification_handlers[RootsListChangedNotification] = _on_roots_changed
 
 from modules.cwe import get_cwe, search_cwes, list_cwes, list_cwes_by_abstraction, format_cwe, dump_all_cwes, get_cwe_version as _get_cwe_version, get_top25 as _get_top25
 from modules.cve import (
@@ -1025,6 +1060,26 @@ def report_sarif(findings: list[dict], title: str = "Security Assessment Report"
     """Generate a SARIF 2.1.0 report from findings. SARIF is the industry standard format for security results — can be uploaded to GitHub Security tab, VSCode, Azure DevOps, or any SARIF-compatible tool. Each finding dict: {title, severity, description, cve_ids, cwe_ids, affected_component, remediation, references}."""
     findings = findings[:1000]  # cap at 1000 findings
     return generate_sarif_report(findings, title=title)
+
+
+@mcp.tool()
+async def list_allowed_directories(ctx: Context) -> str:
+    """List the allowed directories (MCP Roots Protocol: client-declared roots UNION configured roots). Returns 'unrestricted mode' when roots restriction is disabled."""
+    if roots_manager.is_restricted():
+        try:
+            session = ctx.request_context.session
+        except (LookupError, AttributeError):
+            session = None
+        if session is not None:
+            await roots_manager.refresh_from_client(session)
+    if not roots_manager.is_restricted():
+        return "Running in unrestricted mode - all paths accessible"
+    roots = roots_manager.describe_roots()
+    if not roots:
+        return "Access restricted with NO roots configured (fail-closed) - all paths are DENIED. Set MCP_ALLOWED_ROOTS or provide client roots."
+    return "Access restricted to {} root(s):\n{}".format(
+        len(roots), "\n".join(f"  - [{origin}] {path}" for path, origin in roots)
+    )
 
 
 @mcp.tool()

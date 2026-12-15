@@ -8,6 +8,8 @@ import socket
 import urllib.request
 from urllib.parse import urlparse
 
+from core.roots import roots_manager
+
 
 CVE_PATTERN = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
 CWE_ID_PATTERN = re.compile(r"^\d+$")
@@ -300,7 +302,13 @@ def validate_directory(directory: str) -> str:
         raise ValueError(f"Directory does not exist: {directory!r}")
     if not p.is_dir():
         raise ValueError(f"Not a directory: {directory!r}")
-    return str(p)
+    p_str = str(p)
+    if roots_manager.is_path_denied(p_str):
+        raise ValueError("Access denied: path denied by policy")
+    if not roots_manager.is_path_allowed(p_str):
+        raise ValueError("Access denied: path outside allowed roots (MCP roots)")
+    roots_manager.warn_outside_cwd(p_str)
+    return p_str
 
 
 def safe_error(msg: str) -> str:
